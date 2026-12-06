@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Task Manager</title>
+  <!-- Tailwind CSS via CDN (connexion Internet requise côté navigateur) -->
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-100 min-h-screen text-slate-800">
+
+  <header class="bg-indigo-600 text-white shadow">
+    <div class="max-w-6xl mx-auto px-4 py-5">
+      <h1 class="text-2xl font-bold">Task Manager</h1>
+      <p class="text-sm text-indigo-100">Projet DevOps : Flask + PostgreSQL déployés par CI/CD</p>
+    </div>
+  </header>
+
+  <main class="max-w-6xl mx-auto px-4 py-6 space-y-6">
+
+    <!-- Bandeau d'alerte (erreurs API 400 / 404, serveur injoignable) -->
+    <div id="alert" class="hidden" role="alert" aria-live="assertive">
+      <div class="flex items-start justify-between gap-4 rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-red-800">
+        <span id="alert-message" class="text-sm font-medium"></span>
+        <button id="alert-close" type="button" aria-label="Fermer l'alerte"
+                class="text-red-600 hover:text-red-900 font-bold">&times;</button>
+      </div>
+    </div>
+
+    <!-- Formulaire d'ajout -->
+    <section class="bg-white rounded-lg shadow p-5">
+      <h2 class="text-lg font-semibold mb-4">Nouvelle tâche</h2>
+      <form id="task-form" class="grid gap-4 md:grid-cols-3 md:items-end">
+        <div>
+          <label for="title" class="block text-sm font-medium mb-1">Titre <span class="text-red-600">*</span></label>
+          <input id="title" name="title" type="text" required maxlength="200"
+                 placeholder="Ex. : Écrire le rapport"
+                 class="w-full rounded-md border border-slate-300 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+        </div>
+        <div>
+          <label for="description" class="block text-sm font-medium mb-1">Description (optionnelle)</label>
+          <input id="description" name="description" type="text"
+                 placeholder="Détails de la tâche"
+                 class="w-full rounded-md border border-slate-300 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+        </div>
+        <div>
+          <button type="submit"
+                  class="w-full rounded-md bg-indigo-600 px-4 py-2 font-semibold text-white hover:bg-indigo-700">
+            Ajouter
+          </button>
+        </div>
+      </form>
+    </section>
+
+    <!-- Colonnes par statut -->
+    <section class="grid gap-6 md:grid-cols-3">
+
+      <div class="bg-slate-200 rounded-lg p-4">
+        <div class="flex items-center justify-between mb-3">
+          <h2 class="font-semibold text-slate-700">À faire</h2>
+          <span id="count-todo" class="rounded-full bg-slate-500 px-2.5 py-0.5 text-xs font-bold text-white">0</span>
+        </div>
+        <div id="list-todo" class="space-y-3"></div>
+      </div>
+
+      <div class="bg-amber-100 rounded-lg p-4">
+        <div class="flex items-center justify-between mb-3">
+          <h2 class="font-semibold text-amber-800">En cours</h2>
+          <span id="count-in_progress" class="rounded-full bg-amber-500 px-2.5 py-0.5 text-xs font-bold text-white">0</span>
+        </div>
+        <div id="list-in_progress" class="space-y-3"></div>
+      </div>
+
+      <div class="bg-green-100 rounded-lg p-4">
+        <div class="flex items-center justify-between mb-3">
+          <h2 class="font-semibold text-green-800">Terminé</h2>
+          <span id="count-done" class="rounded-full bg-green-600 px-2.5 py-0.5 text-xs font-bold text-white">0</span>
+        </div>
+        <div id="list-done" class="space-y-3"></div>
+      </div>
+
+    </section>
+  </main>
+
+  <script>
+    (function () {
+      'use strict';
+
+      // Statuts : la clé correspond à l'API, le libellé est affiché à l'écran
+      const STATUSES = [
+        { key: 'todo', label: 'À faire' },
+        { key: 'in_progress', label: 'En cours' },
+        { key: 'done', label: 'Terminé' }
+      ];
+      const API_URL = '/api/tasks';
+
+      const alertBox = document.getElementById('alert');
+      const alertMessage = document.getElementById('alert-message');
+      const form = document.getElementById('task-form');
+      const titleInput = document.getElementById('title');
+      const descriptionInput = document.getElementById('description');
+
+      function showError(message) {
+        alertMessage.textContent = message;
+        alertBox.classList.remove('hidden');
+      }
+
+      function hideError() {
+        alertMessage.textContent = '';
+        alertBox.classList.add('hidden');
+      }
+
+      // Appel API : renvoie le JSON (ou null pour un 204) ; lève une Error avec le message de l'API
+      async function apiRequest(method, url, body) {
+        const options = { method: method, headers: {} };
+        if (body !== undefined) {
+          options.headers['Content-Type'] = 'application/json';
+          options.body = JSON.stringify(body);
+        }
+        let response;
+        try {
+          response = await fetch(url, options);
+        } catch (networkError) {
+          throw new Error('Impossible de contacter le serveur.');
+        }
+        if (response.status === 204) {
+          return null;
+        }
+        let data = null;
+        try {
+          data = await response.json();
+        } catch (parseError) {
+          data = null;
+        }
+        if (!response.ok) {
+          throw new Error(data && data.error ? data.error : 'Erreur ' + response.status);
+        }
+        return data;
+      }
+
+      // Construction du DOM sans innerHTML : les données utilisateur passent uniquement par textContent
+      function makeButton(label, className, onClick) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = className;
+        button.textContent = label;
+        button.addEventListener('click', onClick);
+        return button;
+      }
+
+      function createCard(task) {
+        const card = document.createElement('article');
+        card.className = 'bg-white rounded-md shadow-sm p-3 space-y-2';
+
+        const title = document.createElement('h3');
+        title.className = 'font-semibold break-words';
+        title.textContent = task.title;
+        card.appendChild(title);
+
+        if (task.description) {
+          const description = document.createElement('p');
+          description.className = 'text-sm text-slate-600 break-words';
+          description.textContent = task.description;
+          card.appendChild(description);
+        }
+
+        const date = document.createElement('p');
+        date.className = 'text-xs text-slate-400';
+        date.textContent = 'Créée le ' + new Date(task.created_at).toLocaleString('fr-FR');
+        card.appendChild(date);
+
+        const actions = document.createElement('div');
+        actions.className = 'flex flex-wrap gap-2 pt-1';
+        STATUSES.forEach(function (status) {
+          if (status.key === task.status) {
+            return;
+          }
+          actions.appendChild(makeButton(
+            '→ ' + status.label,
+            'rounded border border-indigo-300 px-2 py-1 text-xs text-indigo-700 hover:bg-indigo-50',
+            function () { changeStatus(task.id, status.key); }
+          ));
+        });
+        actions.appendChild(makeButton(
+          'Supprimer',
+          'rounded border border-red-300 px-2 py-1 text-xs text-red-700 hover:bg-red-50',
+          function () { removeTask(task.id); }
+        ));
+        card.appendChild(actions);
+
+        return card;
+      }
+
+      function renderTasks(tasks) {
+        STATUSES.forEach(function (status) {
+          const list = document.getElementById('list-' + status.key);
+          const counter = document.getElementById('count-' + status.key);
+          const items = tasks.filter(function (task) { return task.status === status.key; });
+
+          list.replaceChildren();
+          counter.textContent = String(items.length);
+
+          if (items.length === 0) {
+            const empty = document.createElement('p');
+            empty.className = 'text-sm italic text-slate-500';
+            empty.textContent = 'Aucune tâche';
+            list.appendChild(empty);
+            return;
+          }
+          items.forEach(function (task) { list.appendChild(createCard(task)); });
+        });
+      }
+
+      async function loadTasks() {
+        try {
+          renderTasks(await apiRequest('GET', API_URL));
+        } catch (error) {
+          showError(error.message);
+        }
+      }
+
+      // Exécute une action API, affiche l'erreur éventuelle, puis rafraîchit toujours la liste
+      async function runAction(action) {
+        hideError();
+        try {
+          await action();
+        } catch (error) {
+          showError(error.message);
+        }
+        await loadTasks();
+      }
+
+      function changeStatus(taskId, status) {
+        return runAction(function () {
+          return apiRequest('PUT', API_URL + '/' + taskId, { status: status });
+        });
+      }
+
+      function removeTask(taskId) {
+        if (!window.confirm('Supprimer cette tâche ?')) {
+          return Promise.resolve();
+        }
+        return runAction(function () {
+          return apiRequest('DELETE', API_URL + '/' + taskId);
+        });
+      }
+
+      form.addEventListener('submit', function (event) {
+        event.preventDefault();
+        runAction(async function () {
+          await apiRequest('POST', API_URL, {
+            title: titleInput.value,
+            description: descriptionInput.value
+          });
+          // Atteint seulement si la création a réussi : en cas d'erreur, la saisie est conservée
+          form.reset();
+          titleInput.focus();
+        });
+      });
+
+      document.getElementById('alert-close').addEventListener('click', hideError);
+
+      loadTasks();
+    })();
+  </script>
+</body>
+</html>
