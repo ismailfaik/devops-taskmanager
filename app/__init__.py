@@ -12,6 +12,7 @@ from app.logging_config import log_request, setup_logging
 from app.metrics import record_request, start_timer
 from app.routes.api import api_bp
 from app.routes.system import system_bp
+from app.routes.web import web_bp
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +51,7 @@ def create_app(config_object=None):
 
     app.register_blueprint(system_bp)
     app.register_blueprint(api_bp)
+    app.register_blueprint(web_bp)
 
     with app.app_context():
         _init_database()
