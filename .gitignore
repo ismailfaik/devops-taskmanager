@@ -1,0 +1,64 @@
+# --- Python ---
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+pip-wheel-metadata/
+
+# --- Environnements virtuels ---
+venv/
+.venv/
+env/
+ENV/
+
+# --- Secrets et configuration locale (JAMAIS versionnés) ---
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# --- Tests, couverture, outils qualité ---
+.pytest_cache/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+.tox/
+.mypy_cache/
+.ruff_cache/
+bandit-report*
+trivy-report*
+
+# --- Base de données locale ---
+*.sqlite
+*.sqlite3
+*.db
+instance/
+
+# --- Docker (données locales) ---
+pgdata/
+postgres_data/
+docker-compose.override.yml
+
+# --- IDE / éditeurs ---
+.vscode/
+.idea/
+*.swp
+*.swo
+.history/
+
+# --- Antigravity / assistants IA (fichiers locaux) ---
+.antigravity/
+.gemini/
+
+# --- Système ---
+.DS_Store
+Thumbs.db
+
+# --- Logs ---
+*.log
+logs/
