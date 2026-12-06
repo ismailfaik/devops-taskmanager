@@ -75,7 +75,7 @@ devops-taskmanager/
 
 ## Installation et lancement local
 
-> Statut : l'application dispose du modèle `Task`, de `/health`, `/metrics`, des logs JSON et de l'API `/api/tasks`. L'interface HTML arrive à l'étape 6.
+> Statut : l'application est complète (v1) : interface web, API `/api/tasks`, `/health`, `/metrics`, logs JSON et tests de fumée. Le lancement avec conteneurs dépend du `docker-compose.yml` (Yassine).
 
 **Prérequis :** Python 3.12, Git, Docker (pour PostgreSQL et Docker Compose).
 
@@ -130,6 +130,13 @@ Aucun secret réel n'est versionné : voir `.env.example` et `CONTRIBUTING.md`.
 ## Endpoints
 
 L'application écoute sur le port **5000**.
+
+### `GET /` (interface web)
+
+Page HTML du gestionnaire de tâches (réponse `200`, `text/html`) : formulaire d'ajout, tâches réparties en trois colonnes (**À faire**, **En cours**, **Terminé**) avec compteurs, boutons pour changer le statut ou supprimer, et bandeau d'alerte en cas d'erreur de l'API.
+
+- Tailwind CSS est chargé via CDN : le **navigateur** doit avoir accès à Internet.
+- Toutes les actions de la page passent par `fetch` vers `/api/tasks` (JavaScript vanilla, DOM construit avec `textContent`, sans `innerHTML`). Chaque clic génère donc un log JSON et incrémente les métriques Prometheus, ce qui est pratique pour la démo.
 
 ### `GET /health`
 Sonde de santé : exécute `SELECT 1` sur la base. Utilisable comme healthcheck Docker et sonde de supervision.
@@ -249,13 +256,29 @@ Exemple de requête journalisée :
 
 Niveau selon le code de réponse : `INFO` (< 400), `WARNING` (4xx), `ERROR` (5xx). `/metrics` n'est pas journalisé, pour éviter le bruit des scrapes Prometheus.
 
-## Qualité et sécurité
+## Tests, qualité et sécurité
 
 ```bash
-flake8 .          # style de code
-bandit -r app     # analyse de sécurité statique
-pytest --cov=app  # tests et couverture
+pip install -r requirements-dev.txt   # pytest, pytest-cov, flake8, bandit (inclut requirements.txt)
+
+pytest                                # lance les tests (base SQLite en mémoire, sans Postgres)
+pytest --cov=app --cov-report=term-missing   # avec couverture de code
+flake8 .                              # style de code (config dans .flake8)
+bandit -r app                         # analyse de sécurité statique
 ```
+
+**Pour écrire des tests** (`tests/conftest.py`) : la fixture `client` fournit un client HTTP Flask et la fixture `app` l'application de test (`TestConfig` : SQLite en mémoire, `LOG_LEVEL = WARNING`). La logique métier (`app/services.py`) se teste aussi directement :
+
+```python
+def test_create_task_service(app):
+    from app.services import create_task
+
+    with app.app_context():
+        task = create_task("Write report")
+        assert task.status == "todo"
+```
+
+Les tests de fumée sont dans `tests/test_smoke.py`. Les tests complets (services et API) sont ajoutés par Maroua.
 
 ## Contribution
 
