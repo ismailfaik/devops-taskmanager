@@ -75,7 +75,7 @@ devops-taskmanager/
 
 ## Installation et lancement local
 
-> Statut : l'application est en cours de développement. Les commandes ci-dessous seront pleinement opérationnelles à partir de l'étape 2 (application) puis de l'étape de conteneurisation (Docker Compose).
+> Statut : l'application est complète (v1) : interface web, API `/api/tasks`, `/health`, `/metrics`, logs JSON et tests de fumée. Le lancement avec conteneurs dépend du `docker-compose.yml` (Yassine).
 
 **Prérequis :** Python 3.12, Git, Docker (pour PostgreSQL et Docker Compose).
 
@@ -84,7 +84,10 @@ devops-taskmanager/
 git clone <URL_DU_REPO>
 cd devops-taskmanager
 
-# 2. Créer la configuration locale
+# 2. (Optionnel) Configuration locale
+#    Sans fichier .env, l'application utilise SQLite (instance/local.db) : aucun Postgres requis.
+#    Si vous copiez .env.example, DATABASE_URL pointe vers l'hôte Docker "db" : en lancement
+#    hors Docker, remplacez-le par sqlite:///local.db ou par postgresql://...@localhost:5432/...
 cp .env.example .env
 
 # 3. Environnement virtuel et dépendances
@@ -92,7 +95,7 @@ python -m venv .venv
 source .venv/bin/activate        # Windows : .venv\Scripts\activate
 pip install -r requirements.txt -r requirements-dev.txt
 
-# 4. Lancer l'application (une fois l'étape 2 terminée)
+# 4. Lancer l'application en développement
 flask --app wsgi run --port 5000
 ```
 
@@ -101,6 +104,16 @@ Lancement complet avec conteneurs (une fois le `docker-compose.yml` disponible) 
 ```bash
 docker compose up --build
 ```
+
+## Lancement en production (Gunicorn)
+
+```bash
+gunicorn --workers 1 --threads 4 --bind 0.0.0.0:5000 wsgi:app
+```
+
+**Pourquoi `--workers 1` est indispensable :** la bibliothèque `prometheus_client` stocke les métriques en mémoire du processus. Avec plusieurs workers, chaque scrape de `/metrics` interrogerait un worker différent et les compteurs seraient incohérents (valeurs qui montent et descendent). La concurrence est assurée par `--threads 4`, ce qui suffit largement pour ce projet.
+
+Le bind `0.0.0.0` est volontairement dans la commande gunicorn (donc dans le Dockerfile), jamais dans le code Python (règle Bandit B104).
 
 ## Variables d'environnement
 
@@ -116,15 +129,156 @@ Aucun secret réel n'est versionné : voir `.env.example` et `CONTRIBUTING.md`.
 
 ## Endpoints
 
-À documenter aux étapes 3 et 5 (`/health`, `/metrics`, `/api/tasks`).
+L'application écoute sur le port **5000**.
 
-## Qualité et sécurité
+### `GET /` (interface web)
+
+Page HTML du gestionnaire de tâches (réponse `200`, `text/html`) : formulaire d'ajout, tâches réparties en trois colonnes (**À faire**, **En cours**, **Terminé**) avec compteurs, boutons pour changer le statut ou supprimer, et bandeau d'alerte en cas d'erreur de l'API.
+
+- Tailwind CSS est chargé via CDN : le **navigateur** doit avoir accès à Internet.
+- Toutes les actions de la page passent par `fetch` vers `/api/tasks` (JavaScript vanilla, DOM construit avec `textContent`, sans `innerHTML`). Chaque clic génère donc un log JSON et incrémente les métriques Prometheus, ce qui est pratique pour la démo.
+
+### `GET /health`
+Sonde de santé : exécute `SELECT 1` sur la base. Utilisable comme healthcheck Docker et sonde de supervision.
+
+| Cas | Code HTTP | Réponse JSON |
+|---|---|---|
+| Base accessible | `200` | `{"status": "ok", "db": "up"}` |
+| Base injoignable | `503` | `{"status": "error", "db": "down"}` |
+
+### `GET /metrics`
+Métriques au format texte Prometheus (`Content-Type: text/plain; version=0.0.4; charset=utf-8`), toujours en `200`, même si la base est indisponible. L'endpoint `/metrics` n'est pas compté dans ses propres métriques.
+
+| Métrique | Type | Labels | Description |
+|---|---|---|---|
+| `http_requests_total` | Counter | `method`, `endpoint`, `status` | Nombre de requêtes HTTP |
+| `http_request_duration_seconds` | Histogram | `method`, `endpoint` | Durée de traitement des requêtes |
+| `tasks_total` | Gauge | `status` (`todo`, `in_progress`, `done`) | Nombre de tâches par statut |
+
+Le label `endpoint` contient le motif de route (ex. `/api/tasks/<int:task_id>`), ou `unmatched` pour une URL inconnue.
+
+Exemple de configuration de scrape Prometheus :
+
+```yaml
+scrape_configs:
+  - job_name: "taskmanager"
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["app:5000"]
+```
+
+### API REST `/api/tasks`
+
+> **Contrat figé** : toute modification (URLs, noms de champs, codes HTTP, format d'erreur) doit être annoncée à l'équipe avant d'être mergée.
+
+| Méthode | URL | Corps JSON | Succès | Erreurs |
+|---|---|---|---|---|
+| `GET` | `/api/tasks` | – | `200` + liste de tâches (triée par `id`) | – |
+| `POST` | `/api/tasks` | `title` (obligatoire), `description` (optionnel) | `201` + tâche créée (statut `todo`) | `400` |
+| `GET` | `/api/tasks/<id>` | – | `200` + tâche | `404` |
+| `PUT` | `/api/tasks/<id>` | au moins un champ parmi `title`, `description`, `status` | `200` + tâche mise à jour | `400`, `404` |
+| `DELETE` | `/api/tasks/<id>` | – | `204` (réponse vide) | `404` |
+
+**Format d'une tâche (objet `Task`) :**
+
+```json
+{
+  "id": 1,
+  "title": "Écrire le rapport",
+  "description": "Première version",
+  "status": "todo",
+  "created_at": "2026-12-06T10:15:30.123456+00:00"
+}
+```
+
+`status` vaut `todo`, `in_progress` ou `done`. `created_at` est en ISO 8601, UTC.
+
+**Règles de validation :**
+
+- `title` : obligatoire, chaîne de caractères, espaces de début/fin supprimés, non vide, 200 caractères maximum.
+- `description` : optionnelle (chaîne vide par défaut), chaîne de caractères.
+- `status` : uniquement `todo`, `in_progress` ou `done` (à la création, le statut est toujours `todo`).
+- `PUT` est une **mise à jour partielle** : seuls les champs fournis changent. Les clés inconnues (`id`, `created_at`...) sont ignorées ; si aucun champ modifiable n'est fourni, la réponse est `400`.
+- Un corps absent, non JSON ou qui n'est pas un objet JSON renvoie `400` (pensez à l'en-tête `Content-Type: application/json`).
+
+**Format des erreurs** (`400` et `404`) :
+
+```json
+{"error": "Le titre ne peut pas être vide"}
+```
+
+**Exemples `curl`** (adapter le port si besoin) :
 
 ```bash
-flake8 .          # style de code
-bandit -r app     # analyse de sécurité statique
-pytest --cov=app  # tests et couverture
+# Créer une tâche (201)
+curl -i -X POST http://localhost:5000/api/tasks \
+  -H "Content-Type: application/json" \
+  -d '{"title": "Write report", "description": "First draft"}'
+
+# Lister les tâches (200)
+curl -i http://localhost:5000/api/tasks
+
+# Détail d'une tâche (200, ou 404 si elle n'existe pas)
+curl -i http://localhost:5000/api/tasks/1
+
+# Passer une tâche en cours (200)
+curl -i -X PUT http://localhost:5000/api/tasks/1 \
+  -H "Content-Type: application/json" \
+  -d '{"status": "in_progress"}'
+
+# Supprimer une tâche (204)
+curl -i -X DELETE http://localhost:5000/api/tasks/1
+
+# Erreur de validation (400) : statut inconnu
+curl -i -X PUT http://localhost:5000/api/tasks/1 \
+  -H "Content-Type: application/json" \
+  -d '{"status": "blocked"}'
 ```
+
+## Logs JSON (stdout)
+
+L'application écrit **une ligne JSON par événement sur la sortie standard** (aucun fichier de log), que Docker capture directement (`docker logs`, Dozzle). Le niveau se règle avec la variable `LOG_LEVEL` (`INFO` par défaut).
+
+| Champ | Présence | Description |
+|---|---|---|
+| `timestamp` | toujours | Date ISO 8601 en UTC |
+| `level` | toujours | `DEBUG`, `INFO`, `WARNING`, `ERROR` |
+| `logger` | toujours | Nom du logger (`app.request` pour les requêtes HTTP) |
+| `message` | toujours | Message lisible |
+| `method`, `path`, `status`, `duration_ms` | requêtes HTTP | Méthode, chemin, code de réponse, durée en millisecondes |
+| `exception` | en cas d'erreur | Trace de l'exception |
+
+Exemple de requête journalisée :
+
+```json
+{"timestamp": "2026-12-06T10:15:30.123456+00:00", "level": "INFO", "logger": "app.request", "message": "GET /api/tasks 200", "method": "GET", "path": "/api/tasks", "status": 200, "duration_ms": 3.42}
+```
+
+Niveau selon le code de réponse : `INFO` (< 400), `WARNING` (4xx), `ERROR` (5xx). `/metrics` n'est pas journalisé, pour éviter le bruit des scrapes Prometheus.
+
+## Tests, qualité et sécurité
+
+```bash
+pip install -r requirements-dev.txt   # pytest, pytest-cov, flake8, bandit (inclut requirements.txt)
+
+pytest                                # lance les tests (base SQLite en mémoire, sans Postgres)
+pytest --cov=app --cov-report=term-missing   # avec couverture de code
+flake8 .                              # style de code (config dans .flake8)
+bandit -r app                         # analyse de sécurité statique
+```
+
+**Pour écrire des tests** (`tests/conftest.py`) : la fixture `client` fournit un client HTTP Flask et la fixture `app` l'application de test (`TestConfig` : SQLite en mémoire, `LOG_LEVEL = WARNING`). La logique métier (`app/services.py`) se teste aussi directement :
+
+```python
+def test_create_task_service(app):
+    from app.services import create_task
+
+    with app.app_context():
+        task = create_task("Write report")
+        assert task.status == "todo"
+```
+
+Les tests de fumée sont dans `tests/test_smoke.py`. Les tests complets (services et API) sont ajoutés par Maroua.
 
 ## Contribution
 
