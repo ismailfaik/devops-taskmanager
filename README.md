@@ -75,7 +75,7 @@ devops-taskmanager/
 
 ## Installation et lancement local
 
-> Statut : l'application est en cours de développement. Les commandes ci-dessous seront pleinement opérationnelles à partir de l'étape 2 (application) puis de l'étape de conteneurisation (Docker Compose).
+> Statut : l'application dispose du squelette (modèle `Task`, `/health`, `/metrics`). L'API `/api/tasks` et l'interface HTML arrivent aux étapes 5 et 6.
 
 **Prérequis :** Python 3.12, Git, Docker (pour PostgreSQL et Docker Compose).
 
@@ -84,7 +84,10 @@ devops-taskmanager/
 git clone <URL_DU_REPO>
 cd devops-taskmanager
 
-# 2. Créer la configuration locale
+# 2. (Optionnel) Configuration locale
+#    Sans fichier .env, l'application utilise SQLite (instance/local.db) : aucun Postgres requis.
+#    Si vous copiez .env.example, DATABASE_URL pointe vers l'hôte Docker "db" : en lancement
+#    hors Docker, remplacez-le par sqlite:///local.db ou par postgresql://...@localhost:5432/...
 cp .env.example .env
 
 # 3. Environnement virtuel et dépendances
@@ -92,7 +95,7 @@ python -m venv .venv
 source .venv/bin/activate        # Windows : .venv\Scripts\activate
 pip install -r requirements.txt -r requirements-dev.txt
 
-# 4. Lancer l'application (une fois l'étape 2 terminée)
+# 4. Lancer l'application en développement
 flask --app wsgi run --port 5000
 ```
 
@@ -101,6 +104,16 @@ Lancement complet avec conteneurs (une fois le `docker-compose.yml` disponible) 
 ```bash
 docker compose up --build
 ```
+
+## Lancement en production (Gunicorn)
+
+```bash
+gunicorn --workers 1 --threads 4 --bind 0.0.0.0:5000 wsgi:app
+```
+
+**Pourquoi `--workers 1` est indispensable :** la bibliothèque `prometheus_client` stocke les métriques en mémoire du processus. Avec plusieurs workers, chaque scrape de `/metrics` interrogerait un worker différent et les compteurs seraient incohérents (valeurs qui montent et descendent). La concurrence est assurée par `--threads 4`, ce qui suffit largement pour ce projet.
+
+Le bind `0.0.0.0` est volontairement dans la commande gunicorn (donc dans le Dockerfile), jamais dans le code Python (règle Bandit B104).
 
 ## Variables d'environnement
 
@@ -116,7 +129,38 @@ Aucun secret réel n'est versionné : voir `.env.example` et `CONTRIBUTING.md`.
 
 ## Endpoints
 
-À documenter aux étapes 3 et 5 (`/health`, `/metrics`, `/api/tasks`).
+L'application écoute sur le port **5000**.
+
+### `GET /health`
+Sonde de santé : exécute `SELECT 1` sur la base. Utilisable comme healthcheck Docker et sonde de supervision.
+
+| Cas | Code HTTP | Réponse JSON |
+|---|---|---|
+| Base accessible | `200` | `{"status": "ok", "db": "up"}` |
+| Base injoignable | `503` | `{"status": "error", "db": "down"}` |
+
+### `GET /metrics`
+Métriques au format texte Prometheus (`Content-Type: text/plain; version=0.0.4; charset=utf-8`), toujours en `200`, même si la base est indisponible. L'endpoint `/metrics` n'est pas compté dans ses propres métriques.
+
+| Métrique | Type | Labels | Description |
+|---|---|---|---|
+| `http_requests_total` | Counter | `method`, `endpoint`, `status` | Nombre de requêtes HTTP |
+| `http_request_duration_seconds` | Histogram | `method`, `endpoint` | Durée de traitement des requêtes |
+| `tasks_total` | Gauge | `status` (`todo`, `in_progress`, `done`) | Nombre de tâches par statut |
+
+Le label `endpoint` contient le motif de route (ex. `/api/tasks/<int:task_id>`), ou `unmatched` pour une URL inconnue.
+
+Exemple de configuration de scrape Prometheus :
+
+```yaml
+scrape_configs:
+  - job_name: "taskmanager"
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["app:5000"]
+```
+
+Les endpoints `/api/tasks` seront documentés à l'étape 5.
 
 ## Qualité et sécurité
 
