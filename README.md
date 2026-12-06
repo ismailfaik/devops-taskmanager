@@ -75,7 +75,7 @@ devops-taskmanager/
 
 ## Installation et lancement local
 
-> Statut : l'application dispose du squelette (modèle `Task`, `/health`, `/metrics`). L'API `/api/tasks` et l'interface HTML arrivent aux étapes 5 et 6.
+> Statut : l'application dispose du modèle `Task`, de `/health`, `/metrics`, des logs JSON et de l'API `/api/tasks`. L'interface HTML arrive à l'étape 6.
 
 **Prérequis :** Python 3.12, Git, Docker (pour PostgreSQL et Docker Compose).
 
@@ -160,7 +160,94 @@ scrape_configs:
       - targets: ["app:5000"]
 ```
 
-Les endpoints `/api/tasks` seront documentés à l'étape 5.
+### API REST `/api/tasks`
+
+> **Contrat figé** : toute modification (URLs, noms de champs, codes HTTP, format d'erreur) doit être annoncée à l'équipe avant d'être mergée.
+
+| Méthode | URL | Corps JSON | Succès | Erreurs |
+|---|---|---|---|---|
+| `GET` | `/api/tasks` | – | `200` + liste de tâches (triée par `id`) | – |
+| `POST` | `/api/tasks` | `title` (obligatoire), `description` (optionnel) | `201` + tâche créée (statut `todo`) | `400` |
+| `GET` | `/api/tasks/<id>` | – | `200` + tâche | `404` |
+| `PUT` | `/api/tasks/<id>` | au moins un champ parmi `title`, `description`, `status` | `200` + tâche mise à jour | `400`, `404` |
+| `DELETE` | `/api/tasks/<id>` | – | `204` (réponse vide) | `404` |
+
+**Format d'une tâche (objet `Task`) :**
+
+```json
+{
+  "id": 1,
+  "title": "Écrire le rapport",
+  "description": "Première version",
+  "status": "todo",
+  "created_at": "2026-12-06T10:15:30.123456+00:00"
+}
+```
+
+`status` vaut `todo`, `in_progress` ou `done`. `created_at` est en ISO 8601, UTC.
+
+**Règles de validation :**
+
+- `title` : obligatoire, chaîne de caractères, espaces de début/fin supprimés, non vide, 200 caractères maximum.
+- `description` : optionnelle (chaîne vide par défaut), chaîne de caractères.
+- `status` : uniquement `todo`, `in_progress` ou `done` (à la création, le statut est toujours `todo`).
+- `PUT` est une **mise à jour partielle** : seuls les champs fournis changent. Les clés inconnues (`id`, `created_at`...) sont ignorées ; si aucun champ modifiable n'est fourni, la réponse est `400`.
+- Un corps absent, non JSON ou qui n'est pas un objet JSON renvoie `400` (pensez à l'en-tête `Content-Type: application/json`).
+
+**Format des erreurs** (`400` et `404`) :
+
+```json
+{"error": "Le titre ne peut pas être vide"}
+```
+
+**Exemples `curl`** (adapter le port si besoin) :
+
+```bash
+# Créer une tâche (201)
+curl -i -X POST http://localhost:5000/api/tasks \
+  -H "Content-Type: application/json" \
+  -d '{"title": "Write report", "description": "First draft"}'
+
+# Lister les tâches (200)
+curl -i http://localhost:5000/api/tasks
+
+# Détail d'une tâche (200, ou 404 si elle n'existe pas)
+curl -i http://localhost:5000/api/tasks/1
+
+# Passer une tâche en cours (200)
+curl -i -X PUT http://localhost:5000/api/tasks/1 \
+  -H "Content-Type: application/json" \
+  -d '{"status": "in_progress"}'
+
+# Supprimer une tâche (204)
+curl -i -X DELETE http://localhost:5000/api/tasks/1
+
+# Erreur de validation (400) : statut inconnu
+curl -i -X PUT http://localhost:5000/api/tasks/1 \
+  -H "Content-Type: application/json" \
+  -d '{"status": "blocked"}'
+```
+
+## Logs JSON (stdout)
+
+L'application écrit **une ligne JSON par événement sur la sortie standard** (aucun fichier de log), que Docker capture directement (`docker logs`, Dozzle). Le niveau se règle avec la variable `LOG_LEVEL` (`INFO` par défaut).
+
+| Champ | Présence | Description |
+|---|---|---|
+| `timestamp` | toujours | Date ISO 8601 en UTC |
+| `level` | toujours | `DEBUG`, `INFO`, `WARNING`, `ERROR` |
+| `logger` | toujours | Nom du logger (`app.request` pour les requêtes HTTP) |
+| `message` | toujours | Message lisible |
+| `method`, `path`, `status`, `duration_ms` | requêtes HTTP | Méthode, chemin, code de réponse, durée en millisecondes |
+| `exception` | en cas d'erreur | Trace de l'exception |
+
+Exemple de requête journalisée :
+
+```json
+{"timestamp": "2026-12-06T10:15:30.123456+00:00", "level": "INFO", "logger": "app.request", "message": "GET /api/tasks 200", "method": "GET", "path": "/api/tasks", "status": 200, "duration_ms": 3.42}
+```
+
+Niveau selon le code de réponse : `INFO` (< 400), `WARNING` (4xx), `ERROR` (5xx). `/metrics` n'est pas journalisé, pour éviter le bruit des scrapes Prometheus.
 
 ## Qualité et sécurité
 
