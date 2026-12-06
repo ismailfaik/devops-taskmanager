@@ -8,7 +8,9 @@ from sqlalchemy.exc import OperationalError
 from app import models  # noqa: F401  (nécessaire pour que create_all() connaisse les tables)
 from app.config import Config
 from app.extensions import db
+from app.logging_config import log_request, setup_logging
 from app.metrics import record_request, start_timer
+from app.routes.api import api_bp
 from app.routes.system import system_bp
 
 logger = logging.getLogger(__name__)
@@ -37,12 +39,17 @@ def create_app(config_object=None):
     app = Flask(__name__)
     app.config.from_object(config_object or Config)
 
+    # .get() : une config de test sans LOG_LEVEL ne doit pas faire planter la factory
+    setup_logging(app.config.get("LOG_LEVEL", "INFO"))
+
     db.init_app(app)
 
     app.before_request(start_timer)
     app.after_request(record_request)
+    app.after_request(log_request)
 
     app.register_blueprint(system_bp)
+    app.register_blueprint(api_bp)
 
     with app.app_context():
         _init_database()
