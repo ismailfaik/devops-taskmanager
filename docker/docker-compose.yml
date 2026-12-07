@@ -42,6 +42,17 @@ services:
       - appnet
     restart: unless-stopped
 
+  dozzle:
+    image: amir20/dozzle:latest
+    ports:
+      - "8888:8080"
+    volumes:
+      # Socket Docker monté en lecture seule (:ro) pour visualiser les logs en démo uniquement
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - appnet
+    restart: unless-stopped
+
 networks:
   appnet:
 
