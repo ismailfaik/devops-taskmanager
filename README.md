@@ -256,6 +256,13 @@ Exemple de requête journalisée :
 
 Niveau selon le code de réponse : `INFO` (< 400), `WARNING` (4xx), `ERROR` (5xx). `/metrics` n'est pas journalisé, pour éviter le bruit des scrapes Prometheus.
 
+### Visualisation en temps réel avec Dozzle
+
+Lorsque la stack `docker/docker-compose.yml` est lancée (`docker compose -f docker/docker-compose.yml up`), l'interface web de **Dozzle** est accessible sur `http://localhost:8888`.
+
+- Dozzle collecte automatiquement les logs écrits sur `stdout` par les conteneurs (notamment le conteneur `app`) et permet de les afficher et de les filtrer en direct par niveau, chemin ou mot-clé — idéal pour suivre les requêtes JSON pendant la démonstration.
+- **Note de sécurité** : Dozzle monte `/var/run/docker.sock` en lecture seule (`:ro`) pour lire les flux de logs des conteneurs ; il ne doit pas être exposé publiquement hors du réseau de démonstration.
+
 ## Tests, qualité et sécurité
 
 ```bash
