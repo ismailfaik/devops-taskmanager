@@ -92,7 +92,7 @@ jobs:
 
   build-push:
     runs-on: ubuntu-latest
-    needs: test
+    needs: [lint, test, sast, secrets-scan, trivy]
     steps:
       - uses: actions/checkout@v4
 
@@ -123,7 +123,7 @@ jobs:
 
   notify-failure:
     runs-on: ubuntu-latest
-    needs: [test, build-push]
+    needs: [lint, test, sast, secrets-scan, trivy, build-push]
     if: failure()
     steps:
       - name: Send failure email
