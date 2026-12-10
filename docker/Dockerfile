@@ -13,6 +13,7 @@ ENV PATH="/opt/venv/bin:$PATH" \
     PYTHONUNBUFFERED=1
 WORKDIR /app
 
+RUN apt-get update && apt-get upgrade -y --no-install-recommends && rm -rf /var/lib/apt/lists/*
 RUN adduser --disabled-password --gecos "" appuser
 
 COPY --from=builder /opt/venv /opt/venv
