@@ -243,7 +243,6 @@ jobs:
             Author: ${{ github.actor }}
             Commit: ${{ github.sha }}
             Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-
   notify-failure:
     name: "Alerte en cas d'échec (Email)"
     runs-on: ubuntu-latest
