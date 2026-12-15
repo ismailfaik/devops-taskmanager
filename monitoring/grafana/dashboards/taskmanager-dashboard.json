@@ -430,7 +430,7 @@
           "refId": "A"
         }
       ],
-      "title": "\tHTTP Latency P95",
+      "title": "HTTP Latency P95",
       "type": "timeseries"
     },
     {
@@ -544,12 +544,12 @@
             "mode": "absolute",
             "steps": [
               {
-                "color": "green",
+                "color": "red",
                 "value": 0
               },
               {
-                "color": "red",
-                "value": 80
+                "color": "green",
+                "value": 1
               }
             ]
           }

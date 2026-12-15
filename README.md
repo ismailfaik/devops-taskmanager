@@ -24,26 +24,29 @@ Application web de gestion de tâches (Flask + PostgreSQL) servant de support à
 | CI/CD | GitHub Actions |
 | Conteneurisation | Docker, Docker Compose, Docker Hub |
 | Déploiement | VM Ubuntu avec Docker Compose |
-| Supervision & logs | Logs JSON sur stdout, Dozzle, Prometheus, Grafana |
+| Supervision & logs | Logs JSON sur stdout, Dozzle, Prometheus, Node Exporter, Blackbox Exporter, Grafana |
 
 ## Architecture
 
 ```
- git push
+ git push (main)
     │
     ▼
-┌──────────────────────── GitHub Actions ────────────────────────┐
-│  Tests/Lint  ─►  Sécurité  ─►  Build image  ─►  Push Docker Hub │
-└─────────────────────────────────────────────────┬──────────────┘
-                                                   │ déploiement (CD)
-                                                   ▼
-┌──────────────────── VM Ubuntu (Docker Compose) ────────────────┐
-│  ┌────────────┐   ┌────────────┐   ┌────────┐                  │
-│  │ App Flask  │──►│ PostgreSQL │   │ Dozzle │  (logs)          │
-│  │ /health    │   └────────────┘   └────────┘                  │
-│  │ /metrics   │──────────────► Prometheus ──► Grafana          │
-│  └────────────┘                                                 │
-└─────────────────────────────────────────────────────────────────┘
+┌────────────────────────────── GitHub Actions ───────────────────────────────┐
+│  lint ─► test (cov>=90%) ─► sast ─► secrets ─► trivy ─► build & push Hub   │
+│                                                              │              │
+│  notify-success / notify-failure ◄── smoke-test ◄── deploy (Tailscale+SSH)  │
+└──────────────────────────────────────────────────────────────┬──────────────┘
+                                                               │
+                                                               ▼
+┌──────────────────────── VM Ubuntu (Docker Compose) ─────────────────────────┐
+│  ┌────────────┐   ┌────────────┐   ┌────────┐                               │
+│  │ App Flask  │──►│ PostgreSQL │   │ Dozzle │ (:8888, logs stdout)          │
+│  │ :5000      │   └────────────┘   └────────┘                               │
+│  │ /health    │◄── Blackbox Exporter ──┐                                    │
+│  │ /metrics   │◄───────────────────────┼── Prometheus (:9090) ─► Grafana    │
+│  └────────────┘   Node Exporter ───────┘                         (:3000)    │
+└─────────────────────────────────────────────────────────────────────────────┘
 ```
 
 ## Équipe et rôles
@@ -51,58 +54,74 @@ Application web de gestion de tâches (Flask + PostgreSQL) servant de support à
 | Membre | Responsabilités |
 |---|---|
 | **Ismail** | Application Flask + PostgreSQL, structure du dépôt et branches, `/health`, `/metrics`, logs JSON, intégration Dozzle, README |
-| **Maroua** | Tests (pytest), couverture, flake8, sécurité (Bandit, Gitleaks, Trivy), jobs CI, rapport final |
-| **Yassine** | Dockerfile, docker-compose.yml, squelette du workflow, build & push Docker Hub, secrets GitHub |
-| **Safaa** | VM Ubuntu, déploiement continu (CD), Prometheus + Grafana, alertes, scénario de démo |
+| **Maroua** | Tests unitaires et API (pytest), couverture, flake8, sécurité (Bandit, Gitleaks, Trivy), jobs CI, rapport final |
+| **Yassine** | Dockerfile, docker-compose.yml, squelette et orchestration du workflow, build & push Docker Hub, smoke-test & notifications, secrets GitHub |
+| **Safaa** | VM Ubuntu, déploiement continu (`scripts/deploy.sh`, Tailscale/SSH), Prometheus, Node/Blackbox Exporters, Grafana (dashboard & alertes), démo |
 
 ## Structure du dépôt
 
 ```
 devops-taskmanager/
-├── .github/workflows/   # Pipeline CI/CD (ci-cd.yml)
-├── app/                 # Application Flask (factory, services, routes, templates)
-├── tests/               # Tests pytest
-├── docker/              # Fichiers Docker
-├── monitoring/          # Prometheus, Grafana
-├── wsgi.py              # Point d'entrée gunicorn
-├── requirements.txt     # Dépendances de production
-├── requirements-dev.txt # Dépendances de développement
-├── .env.example         # Variables d'environnement (valeurs factices)
-├── .flake8              # Configuration du linter
-├── CONTRIBUTING.md      # Stratégie de branches et règles de PR
+├── .github/workflows/
+│   └── ci-cd.yml            # Pipeline CI/CD complet (10 jobs)
+├── app/                     # Application Flask (factory, services, routes, templates)
+├── docker/
+│   ├── Dockerfile           # Image multi-stage non-root (python:3.12-slim)
+│   ├── docker-compose.yml   # Stack multi-conteneurs (7 services)
+│   └── .env.example         # Variables d'environnement pour Docker Compose
+├── monitoring/
+│   ├── prometheus.yml       # Scrape app, node-exporter et blackbox-exporter
+│   ├── blackbox.yml         # Sonde HTTP /health
+│   └── grafana/
+│       ├── dashboards/      # Dashboard JSON provisionné
+│       └── provisioning/    # Datasource, dashboards et règles d'alertes
+├── scripts/
+│   └── deploy.sh            # Script de déploiement exécuté sur la VM Ubuntu
+├── tests/                   # Tests pytest (smoke, services, api + conftest)
+├── wsgi.py                  # Point d'entrée gunicorn
+├── requirements.txt         # Dépendances de production (pinnées)
+├── requirements-dev.txt     # Dépendances de développement et CI
+├── .dockerignore            # Exclusions du contexte de build Docker
+├── .env.example             # Variables pour lancement local hors Docker
+├── .flake8                  # Configuration du linter
+├── CONTRIBUTING.md          # Stratégie de branches et règles de PR
 └── README.md
 ```
 
 ## Installation et lancement local
 
-> Statut : l'application est complète (v1) : interface web, API `/api/tasks`, `/health`, `/metrics`, logs JSON et tests de fumée. Le lancement avec conteneurs dépend du `docker-compose.yml` (Yassine).
+**Prérequis :** Python 3.12+, Git, Docker + Docker Compose (pour la stack complète).
 
-**Prérequis :** Python 3.12, Git, Docker (pour PostgreSQL et Docker Compose).
+### Mode développement local (Flask sans Docker)
 
 ```bash
 # 1. Cloner le dépôt
 git clone <URL_DU_REPO>
 cd devops-taskmanager
 
-# 2. (Optionnel) Configuration locale
+# 2. (Optionnel) Configuration locale hors Docker
 #    Sans fichier .env, l'application utilise SQLite (instance/local.db) : aucun Postgres requis.
-#    Si vous copiez .env.example, DATABASE_URL pointe vers l'hôte Docker "db" : en lancement
-#    hors Docker, remplacez-le par sqlite:///local.db ou par postgresql://...@localhost:5432/...
+#    Si vous copiez .env.example, adaptez DATABASE_URL (sqlite:///local.db ou localhost:5432).
 cp .env.example .env
 
 # 3. Environnement virtuel et dépendances
 python -m venv .venv
-source .venv/bin/activate        # Windows : .venv\Scripts\activate
-pip install -r requirements.txt -r requirements-dev.txt
+source .venv/bin/activate        # Windows PowerShell : .venv\Scripts\Activate.ps1
+pip install -r requirements-dev.txt
 
 # 4. Lancer l'application en développement
 flask --app wsgi run --port 5000
 ```
 
-Lancement complet avec conteneurs (une fois le `docker-compose.yml` disponible) :
+### Lancement complet avec Docker Compose (7 services)
 
 ```bash
-docker compose up --build
+# 1. Créer le fichier d'environnement dédié à Docker Compose
+cp docker/.env.example docker/.env
+# Adapter les mots de passe, SECRET_KEY, GRAFANA_ADMIN_PASSWORD et DOCKERHUB_USERNAME
+
+# 2. Construire et démarrer toute la stack
+docker compose -f docker/docker-compose.yml --env-file docker/.env up --build
 ```
 
 ## Lancement en production (Gunicorn)
@@ -113,19 +132,37 @@ gunicorn --workers 1 --threads 4 --bind 0.0.0.0:5000 wsgi:app
 
 **Pourquoi `--workers 1` est indispensable :** la bibliothèque `prometheus_client` stocke les métriques en mémoire du processus. Avec plusieurs workers, chaque scrape de `/metrics` interrogerait un worker différent et les compteurs seraient incohérents (valeurs qui montent et descendent). La concurrence est assurée par `--threads 4`, ce qui suffit largement pour ce projet.
 
-Le bind `0.0.0.0` est volontairement dans la commande gunicorn (donc dans le Dockerfile), jamais dans le code Python (règle Bandit B104).
+Le bind `0.0.0.0` est volontairement dans la commande gunicorn (donc dans le `Dockerfile`), jamais dans le code Python (règle Bandit B104).
 
 ## Variables d'environnement
+
+Le dépôt fournit deux fichiers d'exemple selon le mode d'exécution :
+
+1. **[`.env.example`](.env.example)** (à la racine) — pour lancer **Flask directement en local** :
 
 | Variable | Description | Exemple |
 |---|---|---|
 | `FLASK_ENV` | Mode de l'application | `production` |
 | `APP_PORT` | Port d'écoute | `5000` |
 | `SECRET_KEY` | Clé de session Flask | `change-me` |
-| `DATABASE_URL` | Connexion PostgreSQL | `postgresql://taskuser:taskpass@db:5432/taskdb` |
+| `DATABASE_URL` | URI SQLAlchemy (PostgreSQL ou SQLite) | `postgresql://taskuser:taskpass@db:5432/taskdb` |
 | `LOG_LEVEL` | Niveau de logs | `INFO` |
 
-Aucun secret réel n'est versionné : voir `.env.example` et `CONTRIBUTING.md`.
+2. **[`docker/.env.example`](docker/.env.example)** — pour lancer la stack **`docker/docker-compose.yml`** (`docker/.env` sur la VM) :
+
+| Variable | Description | Exemple |
+|---|---|---|
+| `POSTGRES_USER` | Utilisateur PostgreSQL | `taskuser` |
+| `POSTGRES_PASSWORD` | Mot de passe PostgreSQL | `taskpass` |
+| `POSTGRES_DB` | Nom de la base PostgreSQL | `taskdb` |
+| `SECRET_KEY` | Clé de session Flask | `change-me` |
+| `DOCKERHUB_USERNAME` | Compte Docker Hub portant l'image | `your-dockerhub-username` |
+| `FLASK_ENV` | Mode Flask | `production` |
+| `LOG_LEVEL` | Niveau de logs | `INFO` |
+| `GRAFANA_ADMIN_PASSWORD` | Mot de passe du compte `admin` Grafana | `change-me` |
+| `APP_IMAGE_TAG` | Tag de l'image déployée (`latest` ou SHA 40 car.) | `latest` |
+
+Aucun secret réel n'est versionné : `.env` et `docker/.env` sont ignorés par Git (voir [CONTRIBUTING.md](CONTRIBUTING.md)).
 
 ## Endpoints
 
@@ -258,34 +295,64 @@ Niveau selon le code de réponse : `INFO` (< 400), `WARNING` (4xx), `ERROR` (5xx
 
 ### Visualisation en temps réel avec Dozzle
 
-Lorsque la stack `docker/docker-compose.yml` est lancée (`docker compose -f docker/docker-compose.yml up`), l'interface web de **Dozzle** est accessible sur `http://localhost:8888`.
+Lorsque la stack `docker/docker-compose.yml` est lancée, l'interface web de **Dozzle** est accessible sur `http://localhost:8888`.
 
 - Dozzle collecte automatiquement les logs écrits sur `stdout` par les conteneurs (notamment le conteneur `app`) et permet de les afficher et de les filtrer en direct par niveau, chemin ou mot-clé — idéal pour suivre les requêtes JSON pendant la démonstration.
 - **Note de sécurité** : Dozzle monte `/var/run/docker.sock` en lecture seule (`:ro`) pour lire les flux de logs des conteneurs ; il ne doit pas être exposé publiquement hors du réseau de démonstration.
+
+## Pipeline CI/CD (`.github/workflows/ci-cd.yml`)
+
+Le workflow se déclenche sur `push` et `pull_request` vers `dev` et `main`, avec **10 jobs séquentiels** :
+
+1. **`lint`** : contrôle du style et de la complexité (`flake8 .`).
+2. **`test`** : exécution des tests unitaires et API avec couverture minimale exigée (`pytest --cov=app --cov-report=term-missing --cov-fail-under=90`).
+3. **`sast`** : analyse statique de sécurité (`bandit -r app`).
+4. **`secrets-scan`** : détection de fuites de secrets dans l'historique (`gitleaks/gitleaks-action@v2`, `fetch-depth: 0`).
+5. **`trivy`** : build de test et scan de l'image Docker (`aquasecurity/trivy-action`, vulnérabilités `HIGH,CRITICAL` fixées bloquantes).
+6. **`build-push`** : build Buildx et publication sur Docker Hub (`<DOCKERHUB_USERNAME>/devops-taskmanager:latest` et `:<SHA>`) **uniquement sur `push` vers `main`**.
+7. **`deploy`** : déploiement automatique sur la VM Ubuntu (sur `push` vers `main`).
+8. **`smoke-test`** : vérification post-déploiement sur `http://<VM_HOST>:5000/health` (HTTP `200` attendu sur 12 tentatives).
+9. **`notify-success`** : email de confirmation si tout le pipeline sur `main` réussit (optionnel si `MAIL_USERNAME` est défini).
+10. **`notify-failure`** : email d'alerte dès qu'un job échoue.
+
+**Secrets GitHub requis** : `DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN`, `TS_OAUTH_CLIENT_ID`, `TS_OAUTH_SECRET`, `VM_HOST`, `VM_USER`, `VM_SSH_KEY`, `VM_KNOWN_HOSTS` (et `MAIL_USERNAME`, `MAIL_PASSWORD`, `MAIL_TO` pour les notifications).
+
+## Déploiement continu sur VM Ubuntu
+
+Le job `deploy` établit une connexion au réseau privé via **Tailscale** (`tailscale/github-action@v4`), puis se connecte en **SSH** à la VM en passant uniquement le SHA du commit (`$GITHUB_SHA`).
+
+Sur la VM, la clé SSH autorisée déclenche [`scripts/deploy.sh`](scripts/deploy.sh) :
+
+- valide que le tag reçu est bien un SHA Git de 40 caractères hexadécimaux ;
+- exécute `docker compose pull app` et `docker compose up -d --no-build --no-deps app` depuis `docker/` (en conservant `db` et la stack de supervision en ligne) ;
+- vérifie que `http://localhost:5000/health` répond `200`, puis met à jour `APP_IMAGE_TAG` dans `docker/.env`.
+
+## Stack d'observabilité
+
+Tous les services communiquent sur le réseau Docker interne `appnet` :
+
+| Service | Port | Rôle |
+|---|---|---|
+| **Dozzle** | `8888` (`8080` interne) | Visualisation en direct des logs JSON `stdout` |
+| **Prometheus** | `127.0.0.1:9090` | Collecte toutes les 15 s de `app:5000/metrics`, `node-exporter:9100` et des sondes `blackbox-exporter:9115` sur `http://app:5000/health` |
+| **Node Exporter** | interne (`9100`) | Métriques système de la VM (CPU, RAM) |
+| **Blackbox Exporter** | interne (`9115`) | Sonde HTTP `http_2xx` (`monitoring/blackbox.yml`) |
+| **Grafana** | `127.0.0.1:3000` | Datasource, dashboard 7 panels (`monitoring/grafana/dashboards/taskmanager-dashboard.json`) et 3 règles d'alertes (`target-down`, `application-down`, `high-http-error-rate`) provisionnés automatiquement |
+
+> **Accès à Prometheus et Grafana** : ces deux services étant liés à `127.0.0.1` sur la VM, accédez-y localement depuis la VM ou via un tunnel SSH (`ssh -L 3000:127.0.0.1:3000 -L 9090:127.0.0.1:9090 <user>@<vm>`).
 
 ## Tests, qualité et sécurité
 
 ```bash
 pip install -r requirements-dev.txt   # pytest, pytest-cov, flake8, bandit (inclut requirements.txt)
 
-pytest                                # lance les tests (base SQLite en mémoire, sans Postgres)
-pytest --cov=app --cov-report=term-missing   # avec couverture de code
+pytest                                # lance les 59 tests (base SQLite en mémoire, sans Postgres)
+pytest --cov=app --cov-report=term-missing   # avec couverture de code (seuil CI : 90 %)
 flake8 .                              # style de code (config dans .flake8)
 bandit -r app                         # analyse de sécurité statique
 ```
 
-**Pour écrire des tests** (`tests/conftest.py`) : la fixture `client` fournit un client HTTP Flask et la fixture `app` l'application de test (`TestConfig` : SQLite en mémoire, `LOG_LEVEL = WARNING`). La logique métier (`app/services.py`) se teste aussi directement :
-
-```python
-def test_create_task_service(app):
-    from app.services import create_task
-
-    with app.app_context():
-        task = create_task("Write report")
-        assert task.status == "todo"
-```
-
-Les tests de fumée sont dans `tests/test_smoke.py`. Les tests complets (services et API) sont ajoutés par Maroua.
+**Suite de tests** (`tests/`) : `tests/conftest.py` fournit les fixtures `app` et `client` (`TestConfig` : SQLite en mémoire, `LOG_LEVEL = WARNING`) utilisées par `tests/test_smoke.py` (3 tests), `tests/test_services.py` (tests unitaires de `app/services.py`) et `tests/test_api.py` (tests d'intégration `/api/tasks`).
 
 ## Contribution
 
